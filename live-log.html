@@ -174,6 +174,7 @@ function getGreatCirclePoints(lat1, lon1, lat2, lon2, steps = 200) {
     if (d === 0) return [[lat1, lon1]];
 
     const points = [];
+    let prevLon = lon1;
     for (let i = 0; i <= steps; i++) {
         const f = i / steps;
         const A = Math.sin((1 - f) * d) / Math.sin(d);
@@ -181,7 +182,16 @@ function getGreatCirclePoints(lat1, lon1, lat2, lon2, steps = 200) {
         const x = A * Math.cos(phi1) * Math.cos(lam1) + B * Math.cos(phi2) * Math.cos(lam2);
         const y = A * Math.cos(phi1) * Math.sin(lam1) + B * Math.cos(phi2) * Math.sin(lam2);
         const z = A * Math.sin(phi1) + B * Math.sin(phi2);
-        points.push([toDeg(Math.atan2(z, Math.sqrt(x * x + y * y))), toDeg(Math.atan2(y, x))]);
+        
+        let lat = toDeg(Math.atan2(z, Math.sqrt(x * x + y * y)));
+        let lon = toDeg(Math.atan2(y, x));
+
+        // Fix overflow at 180/360 degrees (Antimeridian crossing)
+        if (i > 0 && lon - prevLon > 180) lon -= 360;
+        else if (i > 0 && prevLon - lon > 180) lon += 360;
+
+        points.push([lat, lon]);
+        prevLon = lon;
     }
     return points;
 }
