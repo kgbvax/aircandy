@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<!--
+  AirCandy, Suite of QSO visualizing components
+   Copyright (C) 2025 Ingomar Otter DL9ET
+   This program is free software: you can redistribute it and/or modify
+   it under the terms of the GNU Affero General Public License as published by
+   the Free Software Foundation, either version 3 of the License, or
+   (at your option) any later version.
+
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   GNU Affero General Public License for more details.
+
+   You should have received a copy of the GNU Affero General Public License
+   along with this program.  If not, see <https://www.gnu.org/licenses/>.
+-->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DL9ET - AirCandy - Live Log</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+
+    <style>
+        body { margin: 0; background: #000; font-family: 'Segoe UI', Tahoma, sans-serif; overflow: hidden; }
+        #map { height: 100vh; width: 100vw; z-index: 1; background: #000; }
+        
+        /* -- PANELS -- */
+        .panel {
+            position: absolute;
+            /* Transparent background (0.5 opacity) */
+            background: rgba(20, 20, 30, 0.5); 
+            /* REDUCED BLUR so map lines are clearer */
+            backdrop-filter: blur(3px); 
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 12px;
+            z-index: 1000;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.5);
+            color: #fff;
+        }
+
+        /* -- HEADER -- */
+        .header-container {
+            position: absolute;
+            top: 20px;
+            right: 30px;
+            z-index: 1000;
+            text-align: right;
+            text-shadow: 0 0 15px #000;
+        }
+        .header-container h1 {
+            margin: 0;
+            font-size: 3.5rem;
+            color: #fff;
+            text-shadow: 0 0 20px #0ff;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            font-weight: 800;
+        }
+        .header-container .sub {
+            color: #ccc;
+            font-size: 1.2rem;
+            margin-top: -5px;
+        }
+
+        /* -- CURRENT QSO (Left) -- */
+        .current-qso { 
+            top: 100px; 
+            left: 40px; 
+            width: 400px; 
+            padding: 25px; 
+        }
+        .status-label { color: #f39c12; font-weight: bold; font-size: 1.5rem; border-bottom: 2px solid #555; padding-bottom: 10px; margin-bottom: 15px; letter-spacing: 2px; }
+        .callsign { font-size: 4.5rem; line-height: 1; font-weight: 800; color: #fff; text-shadow: 0 0 20px #f39c12; margin-bottom: 5px; }
+        .operator-name { font-size: 2.2rem; font-weight: 600; color: #eee; margin: 10px 0; line-height: 1.1; word-wrap: break-word; }
+        .meta-info { font-size: 1.4rem; color: #bbb; margin-top: 5px; display: flex; justify-content: space-between; }
+        .qrz-img { width: 100%; height: 220px; object-fit: cover; border-radius: 8px; margin-top: 20px; border: 1px solid #444; background: #111; opacity: 0.9; }
+
+        /* -- HISTORY (Right) -- */
+        .history { 
+            bottom: 40px; 
+            right: 40px; 
+            /* Reduced Width by 20% (400px -> 320px) */
+            width: 320px; 
+            padding: 20px; 
+        }
+        /* Reduced Font Size (1.5rem -> 1.2rem) */
+        .history h3 { 
+            margin: 0 0 15px 0; 
+            color: #3498db; 
+            font-size: 1.2rem; 
+            text-transform: uppercase; 
+            border-bottom: 1px solid #555; 
+            padding-bottom: 10px; 
+        }
+        /* Grid adjusted for 4 columns: Call | Name | Country | Dist */
+        .log-item { 
+            display: grid; 
+            grid-template-columns: 0.8fr 1.2fr 1fr 0.7fr; 
+            align-items: center; 
+            padding: 8px 0; /* Slightly tighter padding */
+            border-bottom: 1px solid rgba(255,255,255,0.1); 
+            /* Reduced Font Size (1.2rem -> 0.95rem) */
+            font-size: 0.95rem; 
+            gap: 5px;
+        }
+        .log-item:last-child { border-bottom: none; }
+        
+        .log-call { font-weight: bold; color: #3498db; }
+        /* Truncate long text */
+        .log-name, .log-country { color: #ccc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .log-country { color: #aaa; font-size: 0.85rem; }
+        .log-dist { text-align: right; color: #888; font-size: 0.85rem; }
+
+        .fade-enter-active, .fade-leave-active { transition: opacity 0.5s; }
+        .fade-enter-from, .fade-leave-to { opacity: 0; }
+    </style>
+</head>
+<body>
+
+<div id="app">
+    <div class="header-container">
+        <h1>{{ config.event }} LIVE</h1>
+        <div class="sub">DE {{ config.myLat.toFixed(2) }}, {{ config.myLon.toFixed(2) }}</div>
+    </div>
+
+    <transition name="fade">
+        <div class="panel current-qso" v-if="currentQSO">
+            <div class="status-label">JETZT</div>
+            <div class="callsign">{{ currentQSO.callsign }}</div>
+            <div class="operator-name">{{ currentQSO.name || 'Unknown' }}</div>
+            <div class="meta-info">
+                <span>{{ currentQSO.country }}</span>
+                <span v-if="currentQSO.dist">{{ Math.round(currentQSO.dist) }} km</span>
+            </div>
+            <img :src="currentQSO.image || 'https://www.qrz.com/img/qrz-logo-200.png'" class="qrz-img" @error="imgError">
+        </div>
+    </transition>
+
+    <div class="panel history">
+        <h3>Letzte Verbindungen</h3>
+        <div class="log-item" v-for="q in last5" :key="q.timestamp">
+            <span class="log-call">{{ q.callsign }}</span>
+            <span class="log-name">{{ q.name || '?' }}</span>
+            <span class="log-country">{{ q.country }}</span>
+            <span class="log-dist">{{ Math.round(q.dist) }} km</span>
+        </div>
+    </div>
+
+    <div id="map"></div>
+</div>
+
+<script>
+const { createApp } = Vue;
+
+function getGreatCirclePoints(lat1, lon1, lat2, lon2, steps = 100) {
+    if(lat1 == null || lat2 == null) return [];
+    const toRad = x => x * Math.PI / 180;
+    const toDeg = x => x * 180 / Math.PI;
+    const phi1 = toRad(lat1), lam1 = toRad(lon1);
+    const phi2 = toRad(lat2), lam2 = toRad(lon2);
+    
+    // Total Angular Distance
+    const d = 2 * Math.asin(Math.sqrt(Math.pow(Math.sin((phi1 - phi2) / 2), 2) +
+              Math.cos(phi1) * Math.cos(phi2) * Math.pow(Math.sin((lam1 - lam2) / 2), 2)));
+    
+    if (d === 0) return [[lat1, lon1]];
+
+    const points = [];
+    for (let i = 0; i <= steps; i++) {
+        const f = i / steps;
+        const A = Math.sin((1 - f) * d) / Math.sin(d);
+        const B = Math.sin(f * d) / Math.sin(d);
+        const x = A * Math.cos(phi1) * Math.cos(lam1) + B * Math.cos(phi2) * Math.cos(lam2);
+        const y = A * Math.cos(phi1) * Math.sin(lam1) + B * Math.cos(phi2) * Math.sin(lam2);
+        const z = A * Math.sin(phi1) + B * Math.sin(phi2);
+        points.push([toDeg(Math.atan2(z, Math.sqrt(x * x + y * y))), toDeg(Math.atan2(y, x))]);
+    }
+    return points;
+}
+
+createApp({
+    data() {
+        return {
+            config: { event: "LOADING...", myLat: 0, myLon: 0 },
+            currentQSO: null,
+            last5: [],
+            map: null,
+            pathLayer: null
+        }
+    },
+    methods: {
+        imgError(e) { e.target.src = "https://www.qrz.com/img/qrz-logo-200.png"; },
+        initMap() {
+            this.map = L.map('map', {zoomControl: false, attributionControl: false}).setView([20, 0], 2);
+            L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+                maxZoom: 19
+            }).addTo(this.map);
+            this.pathLayer = L.layerGroup().addTo(this.map);
+        },
+        drawQSO(qso, isHistory) {
+            if(!this.map || !qso.lat) return;
+            const from = [this.config.myLat, this.config.myLon];
+            const to = [qso.lat, qso.lon];
+
+            const latlngs = getGreatCirclePoints(from[0], from[1], to[0], to[1]);
+            
+            // Adjust Opacity for transparency
+            const color = isHistory ? '#3498db' : '#f39c12';
+            const weight = isHistory ? 1 : 4;
+            const opacity = isHistory ? 0.3 : 0.9; 
+
+            // Add line to layer
+            L.polyline(latlngs, {color, weight, opacity}).addTo(this.pathLayer);
+            
+            if(!isHistory) {
+                // For current QSO, zoom and add marker
+                L.circleMarker(to, {color: color, radius: 6, fillOpacity: 1, fillColor: '#fff'}).addTo(this.pathLayer);
+                const bounds = L.latLngBounds(latlngs);
+                this.map.fitBounds(bounds, {padding: [200, 200], maxZoom: 5, animate: true});
+            }
+        },
+        connectWS() {
+            const socket = new WebSocket("ws://" + window.location.host + "/ws");
+            socket.onmessage = (event) => {
+                const msg = JSON.parse(event.data);
+                
+                if(msg.type === 'config') {
+                    this.config = msg;
+                    L.circleMarker([msg.myLat, msg.myLon], {color: 'red', radius: 6}).addTo(this.map);
+                    return;
+                }
+
+                if(msg.status === "typing") {
+                    this.currentQSO = msg;
+                    // Remove old active lines
+                    this.pathLayer.eachLayer(l => { if(l.options.color === '#f39c12') this.pathLayer.removeLayer(l); });
+                    this.drawQSO(msg, false);
+                } 
+                else if(msg.status === "logged") {
+                    this.last5.unshift(msg);
+                    if(this.last5.length > 5) this.last5.pop();
+                    this.currentQSO = null;
+                    // Convert active line to history line
+                    this.pathLayer.eachLayer(l => { if(l.options.color === '#f39c12') this.pathLayer.removeLayer(l); });
+                    this.drawQSO(msg, true);
+                }
+            };
+            socket.onclose = () => setTimeout(this.connectWS, 1000);
+        }
+    },
+    mounted() {
+        this.initMap();
+        this.connectWS();
+    }
+}).mount('#app');
+</script>
+</body>
+</html>

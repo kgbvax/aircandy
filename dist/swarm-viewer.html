@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<!--
+  AirCandy, Suite of QSO visualizing components
+   Copyright (C) 2025 Ingomar Otter DL9ET
+   This program is free software: you can redistribute it and/or modify
+   it under the terms of the GNU Affero General Public License as published by
+   the Free Software Foundation, either version 3 of the License, or
+   (at your option) any later version.
+
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   GNU Affero General Public License for more details.
+
+   You should have received a copy of the GNU Affero General Public License
+   along with this program.  If not, see <https://www.gnu.org/licenses/>.
+-->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DL9ET - AirCandy- SwarmViewer</title>
+    
+    <!-- Leaflet -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    
+    <!-- Vue 3 -->
+    <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+    
+    <!-- MQTT.js -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+
+    <style>
+        body { margin: 0; background: #050505; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; overflow: hidden; color: #eee; }
+        #map { height: 100vh; width: 100vw; z-index: 1; background: #050505; }
+
+        /* UI Overlay */
+        .overlay {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none;
+            z-index: 1000;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+
+        .header {
+            padding: 20px;
+            background: linear-gradient(to bottom, rgba(0,0,0,0.8), transparent);
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+        }
+
+        .title-box h1 { margin: 0; font-size: 2.5rem; text-transform: uppercase; letter-spacing: 3px; color: #fff; text-shadow: 0 0 10px #0ff; }
+        .title-box .subtitle { color: #aaa; font-size: 1rem; margin-top: 5px; }
+
+        .stats-box {
+            text-align: right;
+            pointer-events: auto;
+        }
+        .stat-item { font-size: 1.2rem; font-weight: bold; color: #0ff; margin-bottom: 5px; }
+        .stat-label { font-size: 0.8rem; color: #888; font-weight: normal; }
+
+        /* Active QSOs Panel */
+        .active-panel {
+            position: absolute;
+            top: 100px; left: 20px;
+            width: 300px;
+            pointer-events: auto;
+        }
+        
+        .typing-card {
+            background: rgba(20, 30, 40, 0.8);
+            backdrop-filter: blur(5px);
+            border-left: 4px solid #f39c12;
+            padding: 10px 15px;
+            margin-bottom: 10px;
+            border-radius: 0 5px 5px 0;
+            animation: slideIn 0.3s ease-out;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+        }
+        .typing-card.logged { border-left-color: #2ecc71; }
+
+        .card-call { font-size: 1.5rem; font-weight: bold; color: #fff; }
+        .card-op { font-size: 0.9rem; color: #ccc; display: flex; justify-content: space-between; }
+        .card-loc { font-size: 0.8rem; color: #888; margin-top: 2px; }
+
+        /* History Panel */
+        .history-panel {
+            position: absolute;
+            bottom: 20px; right: 20px;
+            width: 350px;
+            max-height: 400px;
+            overflow-y: auto;
+            background: rgba(10, 10, 10, 0.8);
+            backdrop-filter: blur(5px);
+            border: 1px solid #333;
+            border-radius: 8px;
+            pointer-events: auto;
+            padding: 10px;
+        }
+        .history-panel h3 { margin: 0 0 10px 0; font-size: 1rem; color: #888; text-transform: uppercase; border-bottom: 1px solid #333; padding-bottom: 5px; }
+        
+        .log-row {
+            display: grid;
+            grid-template-columns: 1fr 2fr 1fr;
+            font-size: 0.9rem;
+            padding: 4px 0;
+            border-bottom: 1px solid rgba(255,255,255,0.05);
+            color: #bbb;
+        }
+        .log-row:first-child { color: #fff; font-weight: bold; }
+        .log-call { color: #2ecc71; }
+        .log-op { text-align: right; color: #f1c40f; font-size: 0.8rem; }
+
+        @keyframes slideIn { from { transform: translateX(-20px); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+
+        /* Scrollbar */
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: #111; }
+        ::-webkit-scrollbar-thumb { background: #333; border-radius: 3px; }
+    </style>
+</head>
+<body>
+
+<div id="app">
+    <div id="map"></div>
+
+    <div class="overlay">
+        <div class="header">
+            <div class="title-box">
+                <h1>{{ eventName || 'Waiting for Data...' }}</h1>
+                <div class="subtitle">Realtime Award Station Monitor</div>
+            </div>
+            <div class="stats-box">
+                <div class="stat-item">{{ connectionStatus }}</div>
+                <div class="stat-item">{{ qsoCount }} <span class="stat-label">QSOs/1h</span></div>
+                <div class="stat-item">{{ activeOpsCount }} <span class="stat-label">Active Ops/1h</span></div>
+            </div>
+        </div>
+
+        <div class="active-panel">
+            <transition-group name="list">
+                <div v-for="q in activeTyping" :key="q.key" class="typing-card" :style="{ borderLeftColor: getOpColor(q.key) }">
+                    <div class="card-call">{{ q.callsign }}</div>
+                    <div class="card-op">
+                        <span :style="{ color: getOpColor(q.key) }">DE: {{ q.op_call }}</span>
+                        <span>{{ q.dist ? Math.round(q.dist) + ' km' : '' }}</span>
+                    </div>
+                    <div class="card-loc">{{ q.name }} ({{ q.country }})</div>
+                </div>
+            </transition-group>
+        </div>
+
+        <div class="history-panel">
+            <h3>Recent Log</h3>
+            <div class="log-row" v-for="q in history" :key="q.timestamp + q.callsign">
+                <span class="log-call">{{ q.callsign }}</span>
+                <span>{{ q.name }}</span>
+                <span class="log-op" :style="{ color: getOpColor(q.key) }">{{ q.op_call }}</span>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+const { createApp, reactive, computed, ref, onMounted } = Vue;
+
+// --- Maidenhead to Lat/Lon Helper ---
+function gridToLatLon(grid) {
+    if (!grid || grid.length < 4) return null;
+    grid = grid.toUpperCase();
+    const lat = (grid.charCodeAt(1) - 65) * 10 + (parseInt(grid[3])) + 0.5 - 90;
+    const lon = (grid.charCodeAt(0) - 65) * 20 + (parseInt(grid[2]) * 2) + 1 - 180;
+    return [lat, lon];
+}
+
+function getGreatCirclePoints(lat1, lon1, lat2, lon2, steps = 100) {
+    if(lat1 == null || lat2 == null) return [];
+    const toRad = x => x * Math.PI / 180;
+    const toDeg = x => x * 180 / Math.PI;
+    const phi1 = toRad(lat1), lam1 = toRad(lon1);
+    const phi2 = toRad(lat2), lam2 = toRad(lon2);
+    
+    // Total Angular Distance
+    const d = 2 * Math.asin(Math.sqrt(Math.pow(Math.sin((phi1 - phi2) / 2), 2) +
+              Math.cos(phi1) * Math.cos(phi2) * Math.pow(Math.sin((lam1 - lam2) / 2), 2)));
+    
+    if (d === 0) return [[lat1, lon1]];
+
+    const points = [];
+    for (let i = 0; i <= steps; i++) {
+        const f = i / steps;
+        const A = Math.sin((1 - f) * d) / Math.sin(d);
+        const B = Math.sin(f * d) / Math.sin(d);
+        const x = A * Math.cos(phi1) * Math.cos(lam1) + B * Math.cos(phi2) * Math.cos(lam2);
+        const y = A * Math.cos(phi1) * Math.sin(lam1) + B * Math.cos(phi2) * Math.sin(lam2);
+        const z = A * Math.sin(phi1) + B * Math.sin(phi2);
+        points.push([toDeg(Math.atan2(z, Math.sqrt(x * x + y * y))), toDeg(Math.atan2(y, x))]);
+    }
+    return points;
+}
+
+createApp({
+    setup() {
+        // Get event name from URL parameter `event`, with a default.
+        const urlParams = new URLSearchParams(window.location.search);
+        const eventName = ref(urlParams.get('event') || 'DA0WWA');
+
+        const connectionStatus = ref('Connecting...');
+        const qsoCount = ref(0);
+        const activeOpsCount = ref(0);
+        const history = reactive([]);
+        const typingMap = reactive(new Map()); // Key: OpGrid, Value: QSO
+        
+        const qsoTimestamps = []; 
+        const opLastSeen = new Map();
+        
+        // Map & Layers
+        let map = null;
+        let markersLayer = null;
+        let linesLayer = null;
+
+        // Config
+        const brokerUrl = 'wss://broker.emqx.io:8084/mqtt';
+        const topicSub = `/dl9et/aircandy/${eventName.value}/#`;
+
+        const getOpColor = (key) => {
+            if (!key) return '#f39c12';
+            let hash = 0;
+            for (let i = 0; i < key.length; i++) {
+                hash = key.charCodeAt(i) + ((hash << 5) - hash);
+            }
+            const hue = Math.abs(hash * 137) % 360;
+            return `hsl(${hue}, 80%, 60%)`;
+        };
+
+        const activeTyping = computed(() => {
+            return Array.from(typingMap.values()).reverse();
+        });
+
+        // --- Map Logic ---
+        const initMap = () => {
+            map = L.map('map', { 
+                zoomControl: false, 
+                attributionControl: false,
+                zoomSnap: 0.5 
+            }).setView([30, 0], 2.5);
+
+            L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+                maxZoom: 19,
+                opacity: 0.9
+            }).addTo(map);
+
+            markersLayer = L.layerGroup().addTo(map);
+            linesLayer = L.layerGroup().addTo(map);
+        };
+
+        const drawLine = (qso, isLogged) => {
+            if (!qso.lat || !qso.lon || !qso.op_grid) return;
+            
+            const opLoc = gridToLatLon(qso.op_grid);
+            if (!opLoc) return;
+
+            const dxLoc = [qso.lat, qso.lon];
+            const latlngs = getGreatCirclePoints(opLoc[0], opLoc[1], dxLoc[0], dxLoc[1]);
+            
+            const color = getOpColor(qso.op_call || qso.op_grid);
+
+            // Line Style
+            const dashArray = isLogged ? null : [5, 10];
+            const weight = isLogged ? 2 : 1;
+            const opacity = isLogged ? 0.6 : 0.4;
+
+            const polyline = L.polyline(latlngs, {
+                color: color,
+                weight: weight,
+                opacity: opacity,
+                dashArray: dashArray,
+                className: isLogged ? 'logged-line' : 'typing-line' // CSS hooks if needed
+            }).addTo(linesLayer);
+
+            // Marker at DX end
+            const marker = L.circleMarker(dxLoc, {
+                radius: isLogged ? 4 : 3,
+                color: color,
+                fillColor: '#000',
+                fillOpacity: 1,
+                weight: 2
+            }).addTo(markersLayer);
+
+            // Cleanup logic
+            if (isLogged) {
+                // Fade out logged QSOs after 30 seconds to handle high rate
+                setTimeout(() => {
+                    linesLayer.removeLayer(polyline);
+                    markersLayer.removeLayer(marker);
+                }, 5*60*1000);
+            } else {
+                // Store reference to remove typing line when it becomes logged or cancelled
+                // For simplicity in high rate, we just clear typing lines for that Op when updated
+                // See handleMessage logic
+                qso._layers = [polyline, marker];
+            }
+        };
+
+        // --- MQTT Logic ---
+        const connectMQTT = () => {
+            const client = mqtt.connect(brokerUrl);
+
+            client.on('connect', () => {
+                connectionStatus.value = 'ONLINE';
+                client.subscribe(topicSub, (err) => {
+                    if (!err) console.log("Subscribed to", topicSub);
+                });
+            });
+
+            client.on('message', (topic, message) => {
+                try {
+
+                    const payload = JSON.parse(message.toString());
+                    // Ensure unique key for typing map
+                    payload.key = payload.op_call || payload.op_grid;
+                    
+                    opLastSeen.set(payload.key, Date.now());
+
+                    if (payload.status === 'typing') {
+                        // Remove previous typing visualization for this Op if exists
+                        if (typingMap.has(payload.key)) {
+                            const old = typingMap.get(payload.key);
+                            if (old._layers) old._layers.forEach(l => {
+                                linesLayer.removeLayer(l);
+                                markersLayer.removeLayer(l);
+                            });
+                        }
+                        
+                        drawLine(payload, false);
+                        typingMap.set(payload.key, payload);
+                    } 
+                    else if (payload.status === 'logged') {
+                        qsoTimestamps.push(Date.now());
+                        
+                        // Remove typing viz
+                        if (typingMap.has(payload.key)) {
+                            const old = typingMap.get(payload.key);
+                            if (old._layers) old._layers.forEach(l => {
+                                linesLayer.removeLayer(l);
+                                markersLayer.removeLayer(l);
+                            });
+                            typingMap.delete(payload.key);
+                        }
+
+                        // Add to history
+                        history.unshift(payload);
+                        if (history.length > 50) history.pop(); // Limit history size
+
+                        // Draw permanent viz
+                        drawLine(payload, true);
+                    }
+
+                } catch (e) {
+                    console.error("Msg Error", e);
+                }
+            });
+
+            client.on('offline', () => { connectionStatus.value = 'OFFLINE'; });
+        };
+
+        // Stats Loop (1-hour moving window)
+        setInterval(() => {
+            const now = Date.now();
+            const cutoff = now - 3600000; // 1 Hour ago
+
+            // Prune QSO timestamps
+            while (qsoTimestamps.length > 0 && qsoTimestamps[0] < cutoff) {
+                qsoTimestamps.shift();
+            }
+            qsoCount.value = qsoTimestamps.length;
+
+            // Count and Prune Active Ops
+            let ops = 0;
+            for (const [k, ts] of opLastSeen) {
+                if (ts < cutoff) opLastSeen.delete(k);
+                else ops++;
+            }
+            activeOpsCount.value = ops;
+        }, 1000);
+
+        onMounted(() => {
+            initMap();
+            connectMQTT();
+        });
+
+        return {
+            eventName, connectionStatus, qsoCount, activeOpsCount, history, activeTyping, getOpColor
+        };
+    }
+}).mount('#app');
+</script>
+</body>
+</html>
